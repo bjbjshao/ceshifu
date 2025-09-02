@@ -9,7 +9,7 @@ import re
 import random
 import time
 import datetime
-from typing import Dict, Any, Iterator
+from typing import Dict, Any, Iterator, List
 
 # 第三方库导入
 import requests
@@ -21,54 +21,63 @@ from cachetools import cached, TTLCache
 from sendNotify import send  # 消息通知模块
 
 
+class Logger:
+    """日志管理系统"""
+    def __init__(self):
+        self.logs: List[str] = []
+        self.start_time = time.time()
+        
+    def log(self, message: str, level: str = "info", account_index: int = None) -> None:
+        """记录带时间戳和级别的日志"""
+        # 获取北京时间
+        utc_now = datetime.datetime.utcnow()
+        beijing_time = utc_now + datetime.timedelta(hours=8)
+        timestamp = beijing_time.strftime("%Y-%m-%d %H:%M:%S")
+        
+        level_icons = {
+            "info": "ℹ️",
+            "success": "✅",
+            "error": "❌",
+            "warning": "⚠️",
+            "debug": "🔍"
+        }
+        
+        icon = level_icons.get(level, "ℹ️")
+        prefix = f"[账号{account_index}] " if account_index is not None else ""
+        log_message = f"[{timestamp}] {icon} {prefix}{message}"
+        
+        print(log_message)
+        self.logs.append(log_message)
+    
+    def get_elapsed_time(self) -> float:
+        """获取运行耗时"""
+        return round(time.time() - self.start_time, 2)
+    
+    def get_log_content(self) -> str:
+        """获取所有日志内容"""
+        return "\n".join(self.logs)
+    
+    def clear_logs(self) -> None:
+        """清空日志"""
+        self.logs.clear()
+
+
+logger = Logger()
+
+
 def generate_interval() -> float:
     """生成1-5秒随机请求间隔"""
-    return random.uniform(1, 5)
+    interval = random.uniform(1, 5)
+    logger.log(f"生成请求间隔: {interval:.2f}秒", "debug")
+    return interval
+
 
 # 缓存配置（1小时更新）
 ua_cache = TTLCache(maxsize=100, ttl=3600)
 
 @cached(ua_cache)
 def generate_user_agent(platform: str) -> str:
-    """
-    生成随机用户代理字符串(User-Agent)
-
-    功能特性:
-    - 支持生成桌面版/移动版双平台UA头
-    - 动态生成Chrome主版本号（基于当前年份计算）
-    - 支持Chrome/Firefox/Edge三大浏览器类型
-    - 内置1小时缓存机制避免重复生成
-
-    参数:
-        platform (str): 平台类型，'desktop' 或 'mobile'
-
-    返回值:
-        str: 符合现代浏览器特征的随机User-Agent字符串
-
-    实现细节:
-        1. Chrome版本号生成规则:
-           - 基准版本: 120
-           - 动态增量: (当前年份 - 2010)
-           - 最终版本范围: 120 ~ (当前年份 - 2010 + 120)
-        2. 浏览器类型随机选择Chrome/Firefox/Edge
-        3. 使用TTLCache实现1小时缓存，避免频繁生成
-
-    异常处理:
-        - 捕获所有异常并返回备用UA
-        - 打印异常信息便于调试
-    """
-    templates = {
-        "desktop": {
-            "chrome": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/{major_version}.0.0.0 Safari/537.36",
-            "firefox": "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:{major_version}.0) Gecko/20100101 Firefox/{major_version}.0",
-            "edge": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/{major_version}.0.0.0 Safari/537.36 Edg/{major_version}.0.0.0"
-        },
-        "mobile": {
-            "chrome": "Mozilla/5.0 (Linux; Android 13; SM-G991B) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/{major_version}.0.0.0 Mobile Safari/537.36",
-            "firefox": "Mozilla/5.0 (Android 13; Mobile; rv:{major_version}.0) Gecko/{major_version}.0 Firefox/{major_version}.0",
-            "edge": "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/{major_version}.0.0.0 Mobile Safari/537.36 EdgA/{major_version}.0.0.0"
-        }
-    }
+    """生成随机用户代理字符串"""
     try:
         current_year = datetime.datetime.now().year
         major_version = random.randint(120, current_year - 2010 + 120)
@@ -87,75 +96,62 @@ def generate_user_agent(platform: str) -> str:
         }
         
         browser_type = random.choice(['chrome', 'firefox', 'edge'])
-        return templates[platform][browser_type]
+        ua = templates[platform][browser_type]
+        logger.log(f"生成UA: {ua}", "debug")
+        return ua
     except Exception as e:
-        print(f"UA生成异常: {str(e)}")
+        logger.log(f"UA生成异常: {str(e)}", "error")
         return 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36'
 
 
-
 def get_headers(cookie: str) -> Dict[str, str]:
-    is_mobile = random.choice([True, False])
-    user_agent = generate_user_agent('mobile' if is_mobile else 'desktop')
-
+    """生成随机化请求头"""
     try:
+        is_mobile = random.choice([True, False])
+        user_agent = generate_user_agent('mobile' if is_mobile else 'desktop')
+
         chrome_match = re.search(r'Chrome/(\d+\.\d+\.\d+\.\d+)', user_agent)
         chrome_version = chrome_match.group(1) if chrome_match else '125.0.0.0'
-        # 同步Edge版本处理
-        edge_match = re.search(r'Edg/(\d+\.\d+\.\d+\.\d+)', user_agent)
-        edge_version = edge_match.group(1) if edge_match else f'{chrome_version.split(".")[0]}.0.0.0'
+        edge_version = chrome_version.split('.')[0] + '.0.0.0'
+
+        x_forwarded_for = f'{random.randint(60, 220)}.{random.randint(1, 255)}.{random.randint(1, 255)}.{random.randint(1, 255)}'
+
+        headers = {
+            'authority': 'www.ablesci.com',
+            'accept': 'application/json, text/javascript, */*; q=0.01',
+            'accept-language': 'zh-CN,zh;q=0.9,en;q=0.8,en-GB;q=0.7,en-US;q=0.6',
+            'cache-control': 'no-cache',
+            'cookie': cookie,
+            'dnt': str(random.randint(0, 1)),
+            'pragma': 'no-cache',
+            'referer': 'https://www.ablesci.com/',
+            'sec-ch-ua': f'"Chromium";v="{chrome_version.split(".")[0]}", "Microsoft Edge";v="{edge_version.split(".")[0]}", "Not-A.Brand";v="99"',
+            'sec-ch-ua-mobile': '?0',
+            'sec-ch-ua-platform': ['Windows', 'Linux', 'macOS'][random.randint(0, 2)],
+            'sec-fetch-dest': 'empty',
+            'sec-fetch-mode': 'cors',
+            'sec-fetch-site': 'same-origin',
+            'user-agent': user_agent,
+            'x-requested-with': 'XMLHttpRequest',
+            'x-forwarded-for': x_forwarded_for,
+            'x-real-ip': x_forwarded_for
+        }
+        
+        # 随机化headers顺序
+        keys = list(headers.keys())
+        random.shuffle(keys)
+        
+        shuffled_headers = {k: headers[k] for k in keys}
+        logger.log("请求头生成完成", "debug")
+        return shuffled_headers
+        
     except Exception as e:
-        print(f"Chrome版本提取失败: {str(e)}")
-        chrome_version = '125.0.0.0'
-
-    edge_version = chrome_version.split('.')[0] + '.0.0.0'  # 统一使用Chrome主版本
-
-    # 生成随机XFF头
-    x_forwarded_for = f'{random.randint(60, 220)}.{random.randint(1, 255)}.{random.randint(1, 255)}.{random.randint(1, 255)}'
-
-    headers = {
-        'authority': 'www.ablesci.com',
-        'accept': 'application/json, text/javascript, */*; q=0.01',
-        'accept-language': 'zh-CN,zh;q=0.9,en;q=0.8,en-GB;q=0.7,en-US;q=0.6',
-        'cache-control': 'no-cache',
-        'cookie': cookie,
-        'dnt': str(random.randint(0, 1)),  # 随机DNT标识
-        'pragma': 'no-cache',
-        'referer': 'https://www.ablesci.com/',
-        'sec-ch-ua': f'"Chromium";v="{chrome_version.split(".")[0]}", "Microsoft Edge";v="{edge_version.split(".")[0]}", "Not-A.Brand";v="99"',
-        'sec-ch-ua-mobile': '?0',
-        'sec-ch-ua-platform': '["Windows", "Linux", "macOS"][random.randint(0,2)]',
-        'sec-fetch-dest': 'empty',
-        'sec-fetch-mode': 'cors',
-        'sec-fetch-site': 'same-origin',
-        'user-agent': user_agent,
-        'x-requested-with': 'XMLHttpRequest',
-        'x-forwarded-for': x_forwarded_for,
-        'x-real-ip': x_forwarded_for
-    }
-    
-    # 随机化headers顺序
-    keys = list(headers.keys())
-    random.shuffle(keys)
-    
-    return {k: headers[k] for k in keys}
+        logger.log(f"请求头生成失败: {str(e)}", "error")
+        return {}
 
 
 def create_session(retries: int = 3) -> requests.Session:
-    """
-    创建带重试机制的HTTP会话
-
-    参数:
-        retries: 最大重试次数，默认3次
-
-    特性:
-        - 对500/502/503/504状态码自动重试
-        - 使用指数退避策略（退避因子0.5）
-        - 适配HTTP/HTTPS协议
-
-    返回:
-        requests.Session: 配置好的会话对象
-    """
+    """创建带重试机制的HTTP会话"""
     session = requests.Session()
     retry = Retry(
         total=retries,
@@ -165,147 +161,196 @@ def create_session(retries: int = 3) -> requests.Session:
     adapter = HTTPAdapter(max_retries=retry)
     session.mount('http://', adapter)
     session.mount('https://', adapter)
+    logger.log(f"创建会话，重试次数: {retries}", "debug")
     return session
 
 
-def ablesci(cookie: str) -> Dict[str, Any]:
+def ablesci(cookie: str, account_index: int) -> Dict[str, Any]:
+    """执行签到操作"""
     url = "https://www.ablesci.com/user/sign"
-    session = create_session()
+    logger.log("开始执行签到", "info", account_index)
+    
     try:
-        response = session.get(url, headers=get_headers(cookie), timeout=10)
+        session = create_session()
+        headers = get_headers(cookie)
+        
+        logger.log("发送签到请求...", "debug", account_index)
+        response = session.get(url, headers=headers, timeout=10)
         response.raise_for_status()
-        print("成功访问签到接口")
-        return response.json()
+        
+        logger.log("签到请求成功", "success", account_index)
+        result = response.json()
+        
+        if result.get('code') == 0:
+            logger.log(f"签到成功: {result.get('msg', '')}", "success", account_index)
+        elif "已经签到" in result.get('msg', '') or "已签到" in result.get('msg', ''):
+            logger.log(f"今日已签到: {result.get('msg', '')}", "info", account_index)
+        else:
+            logger.log(f"签到失败: {result.get('msg', '')}", "error", account_index)
+            
+        return result
+        
     except requests.exceptions.RequestException as e:
-        print(f"请求失败: {str(e)}")
+        logger.log(f"网络请求失败: {str(e)}", "error", account_index)
         return {'code': -1, 'msg': '网络请求失败'}
+    except Exception as e:
+        logger.log(f"签到过程异常: {str(e)}", "error", account_index)
+        return {'code': -1, 'msg': '系统异常'}
 
 
-def ablesci_index(cookie: str) -> str:
+def ablesci_index(cookie: str, account_index: int) -> Dict[str, str]:
+    """获取用户主页信息"""
     url = "https://www.ablesci.com/my/home"
-    session = create_session()
+    logger.log("获取用户信息", "info", account_index)
+    
     try:
-        response = session.get(url, headers=get_headers(cookie), timeout=10)
+        session = create_session()
+        headers = get_headers(cookie)
+        
+        response = session.get(url, headers=headers, timeout=10)
         response.raise_for_status()
         html = response.text
 
-        links = re.findall(r'<title.*?>(.+?)</title>', html)
-        links2 = re.findall(r'<span style="color: #FF7200;.*?>(.+?)</span>', html)
-        return f"{''.join(links)}{''.join(links2)}\n"
+        # 提取标题和用户信息
+        title_match = re.search(r'<title.*?>(.+?)</title>', html)
+        points_match = re.search(r'<span style="color: #FF7200;.*?>(.+?)</span>', html)
+        
+        title = title_match.group(1) if title_match else "未知用户"
+        points = points_match.group(1) if points_match else "0"
+        
+        logger.log(f"用户信息获取成功: {title}, 积分: {points}", "success", account_index)
+        
+        return {
+            'title': title,
+            'points': points,
+            'raw_html': html
+        }
+        
     except requests.exceptions.RequestException as e:
-        print(f"主页请求失败: {str(e)}")
-        return ""
+        logger.log(f"主页请求失败: {str(e)}", "error", account_index)
+        return {'title': '请求失败', 'points': '0', 'raw_html': ''}
+    except Exception as e:
+        logger.log(f"用户信息获取异常: {str(e)}", "error", account_index)
+        return {'title': '解析失败', 'points': '0', 'raw_html': ''}
 
 
 def cookies() -> Iterator[str]:
-    """
-    从环境变量解析科研通多账号cookie配置
-
-    环境变量要求:
-    - 必须设置ABLESCICOOKIE环境变量
-    - 支持两种格式（可混合使用）：
-        1. 带前缀格式：cookie数字=真实cookie内容（如cookie1=security_session_verify=xxx）
-        2. 原始格式：完整cookie字符串（如security_session_verify=xxx; other_cookie=yyy）
-    - 多个账号配置需用换行符分隔
-
-    解析规则:
-    - 使用正则表达式r'^(cookie\\d+=)?(.+?)$'匹配条目
-    - 分组1捕获前缀（可选），分组2捕获实际cookie内容
-    - 自动去除两端空白字符，跳过空行
-    - 支持包含等号(=)和分号(;)的复杂cookie格式
-
-    返回值:
-        Iterator[str]: 生成器，按顺序返回解析后的有效cookie字符串
-
-    异常处理:
-    - 环境变量未设置时输出红色错误信息
-    - 格式错误条目会记录警告日志并跳过
-    - 自动过滤包含非法字符或结构错误的条目
-    - 返回的cookie字符串已去除两端空白字符
-    """
+    """从环境变量解析cookie配置"""
     cookie_env = os.environ.get('ABLESCICOOKIE', '')
     if not cookie_env.strip():
-        print("\033[31m[严重错误] 环境变量ABLESCICOOKIE未设置或为空！\033[0m")
+        logger.log("环境变量ABLESCICOOKIE未设置或为空！", "error")
         return
-    cookies = cookie_env.splitlines()
-    pattern = re.compile(r'^(cookie\d+=)?(.+?)$', re.MULTILINE)
     
-    for entry in cookies:
+    cookies_list = cookie_env.splitlines()
+    pattern = re.compile(r'^(cookie\d+=)?(.+?)$', re.MULTILINE)
+    valid_count = 0
+    
+    for i, entry in enumerate(cookies_list, 1):
         entry = entry.strip()
         if not entry:
             continue
+            
         match = pattern.search(entry)
         if match:
-            # 提取分组2的内容（原始cookie）或分组1（无前缀时整个匹配）
-            yield match.group(2).strip() if match.group(2) else match.group(1).strip()
+            cookie_content = match.group(2).strip() if match.group(2) else match.group(1).strip()
+            if cookie_content:
+                valid_count += 1
+                logger.log(f"找到有效cookie配置 #{i}", "success")
+                yield cookie_content
         else:
-            print(f"[警告] Cookie格式错误: {entry}")
+            logger.log(f"Cookie格式错误: {entry}", "warning")
+    
+    if valid_count == 0:
+        logger.log("未找到任何有效的cookie配置", "error")
 
 
 def extract_chinese(html_content: str) -> str:
-    """
-    从HTML内容提取中文字段
-
-    参数:
-        html_content: 原始HTML字符串
-
-    处理流程:
-        1. 匹配所有<p>和<div>标签内容
-        2. 清除残留HTML标签
-        3. 保留中文字符、数字及常用标点（，。！？等）
-        4. 过滤空段落并用换行符连接
-
-    返回:
-        str: 整理后的纯文本内容，段落间用换行分隔
-
-    异常:
-        返回空字符串并打印错误日志
-    """
+    """从HTML内容提取中文字段"""
     try:  
-        # 匹配所有<p>标签内容
         paragraphs = re.findall(r'<(?:p|div)[^>]*>(.*?)</(?:p|div)>', html_content, flags=re.IGNORECASE | re.DOTALL)
+        chinese_pattern = re.compile(r'[\u4e00-\u9fa5\d，。！？；：、（）《》【】「」"''—…a-zA-Z.]+')
         
-        # 对每个段落单独处理
-        chinese_pattern = re.compile(r'[\u4e00-\u9fa5\d，。！？；：、（）《》【】「」“”‘’—…a-zA-Z.]+')
         cleaned_paragraphs = [
             ''.join(chinese_pattern.findall(re.sub(r'<[^>]+>', '', p)))
             for p in paragraphs
         ]
         
-        # 用换行符连接有效段落
-        return '\n'.join([p for p in cleaned_paragraphs if p])
+        result = '\n'.join([p for p in cleaned_paragraphs if p])
+        return result if result else "暂无签到历史信息"
     
     except Exception as e:
-        print(f'处理失败：{str(e)}')
-        return ''
+        logger.log(f"中文提取失败: {str(e)}", "error")
+        return "信息提取失败"
 
 
 if __name__ == "__main__":
-    content = "="*26 + "\n"
-    cookies_found = False
-    for cookie in cookies():
-        if not cookie:
-            continue
-        cookies_found = True
-
-        interval = generate_interval()
-        time.sleep(interval)
-
-        result = ablesci(cookie)
-        profile = ablesci_index(cookie)
-
-        content += f"{profile}今日科研通签到:\n{result.get('msg', '')}\n"
-
-        if result.get('code') == 0:
-            content += extract_chinese(f"{result['data']['today_history']}")+ "\n"
-        else:
-            print("签到失败")
-
-        time.sleep(interval)
-
-    if not cookies_found:
-        content += "\033[31m[错误] 未找到任何有效的cookie配置，请检查环境变量ABLESCICOOKIE是否正确设置\033[0m\n"
+    logger.log("=" * 50)
+    logger.log("科研通签到任务开始", "info")
+    logger.log("=" * 50)
     
-    content += "="*26
+    content = "科研通签到结果\n" + "=" * 26 + "\n"
+    cookies_found = False
+    total_accounts = 0
+    success_accounts = 0
+    
+    for i, cookie in enumerate(cookies(), 1):
+        cookies_found = True
+        total_accounts += 1
+        
+        logger.log(f"开始处理第 {i} 个账号", "info", i)
+        
+        # 随机间隔避免请求过于频繁
+        interval = generate_interval()
+        logger.log(f"等待 {interval:.2f} 秒后继续", "debug", i)
+        time.sleep(interval)
+        
+        # 获取用户信息
+        profile = ablesci_index(cookie, i)
+        
+        # 执行签到
+        result = ablesci(cookie, i)
+        
+        # 构建结果内容
+        content += f"\n账号 {i}: {profile['title']}\n"
+        content += f"当前积分: {profile['points']}\n"
+        content += f"签到结果: {result.get('msg', '未知状态')}\n"
+        
+        if result.get('code') == 0:
+            success_accounts += 1
+            history_content = extract_chinese(f"{result['data']['today_history']}")
+            content += f"签到历史: {history_content}\n"
+        else:
+            content += "签到状态: 失败\n"
+        
+        content += "-" * 20 + "\n"
+        
+        # 再次间隔
+        time.sleep(generate_interval())
+        logger.log(f"第 {i} 个账号处理完成", "success", i)
+    
+    # 汇总统计
+    elapsed = logger.get_elapsed_time()
+    logger.log("=" * 50)
+    logger.log(f"任务完成 - 总耗时: {elapsed}秒", "info")
+    
+    if cookies_found:
+        logger.log(f"处理账号: {total_accounts}个, 成功: {success_accounts}个", 
+                  "success" if success_accounts == total_accounts else "warning")
+    else:
+        logger.log("未找到任何有效的cookie配置，请检查环境变量ABLESCICOOKIE", "error")
+        content += "\n❌ 错误: 未找到有效的cookie配置\n"
+    
+    logger.log("=" * 50)
+    
+    # 添加日志到通知内容
+    content += f"\n详细日志:\n{logger.get_log_content()}"
+    content += "\n" + "=" * 26
+    
+    # 发送通知
+    try:
+        send("科研通签到", content)
+        logger.log("通知发送成功", "success")
+    except Exception as e:
+        logger.log(f"通知发送失败: {str(e)}", "error")
+    
     print(content)
-    send("科研通签到", content)
